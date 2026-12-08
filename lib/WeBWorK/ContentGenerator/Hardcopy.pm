@@ -14,10 +14,11 @@ use String::ShellQuote;
 use Archive::Zip qw(:ERROR_CODES);
 use XML::LibXML;
 
-use WeBWorK::DB::Utils        qw/user2global/;
-use WeBWorK::Utils            qw(decodeAnswers x);
-use WeBWorK::Utils::DateTime  qw(after);
-use WeBWorK::Utils::Files     qw(readFile);
+use WeBWorK::DB::Utils       qw/user2global/;
+use WeBWorK::Utils           qw(decodeAnswers x);
+use WeBWorK::Utils::DateTime qw(after);
+use WeBWorK::Utils::Files    qw(readFile);
+use WeBWorK::Utils::HardcopyLimit;
 use WeBWorK::Utils::JITAR     qw(jitar_id_to_seq);
 use WeBWorK::Utils::Rendering qw(renderPG);
 use WeBWorK::Utils::Sets      qw(is_restricted);
@@ -261,9 +262,15 @@ async sub pre_header_initialize ($c) {
 		}
 
 		unless ($validation_failed) {
+			# ubc custom: refuse the request at once if this user already has a hardcopy being generated, or if
+			# this server is already generating as many as it is allowed to (WeBWorK::Utils::HardcopyLimit).
+			my ($user_guard, $slot_guard) = $c->acquire_hardcopy_limits;
+			return unless $slot_guard;
+
 			$c->{canShowScore} = \%canShowScore;
 			$c->{mergedSets}   = \%mergedSets;
 			my $result = await $c->generate_hardcopy($hardcopy_format, \@userIDs, \@setIDs);
+			$_->release for $slot_guard, $user_guard // ();
 			if ($c->has_errors) {
 				# Store the result data in self hash so that body() can make a link to it.
 				$c->{file_path}     = $result->{file_path};
@@ -304,6 +311,43 @@ async sub pre_header_initialize ($c) {
 	}
 
 	return;
+}
+
+# ubc custom: apply the limits in WeBWorK::Utils::HardcopyLimit. Returns the guards to hold while the hardcopy is
+# generated, or an empty list after telling the user why the request was refused. If a limit can't be checked
+# (for example its directory can't be created) it is logged and skipped, so a broken limit never blocks hardcopy.
+sub acquire_hardcopy_limits ($c) {
+	my $courseID = $c->stash('courseID');
+
+	my $user_guard;
+	if (WeBWorK::Utils::HardcopyLimit::one_per_user()) {
+		my $user_dir = join('/', $c->ce->{webworkDirs}{tmp}, $courseID, 'hardcopy', $c->param('user'));
+		if (!eval { $user_guard = WeBWorK::Utils::HardcopyLimit::acquire_user_marker($user_dir); 1 }) {
+			$c->log->error("Hardcopy per-user limit not applied: $@");
+		} elsif (!$user_guard) {
+			$c->log->info("Hardcopy refused in course $courseID: user already has one in progress");
+			$c->addbadmessage(
+				$c->maketext(
+					'You already have a hardcopy being generated. Please wait a minute for it to finish, then try again.'
+				)
+			);
+			return;
+		}
+	}
+
+	my $slot_guard;
+	if (!eval { $slot_guard = WeBWorK::Utils::HardcopyLimit::acquire_slot(); 1 }) {
+		$c->log->error("Hardcopy concurrency limit not applied: $@");
+		return ($user_guard, WeBWorK::Utils::HardcopyLimit::Guard->new);
+	}
+	unless ($slot_guard) {
+		$c->log->info("Hardcopy refused in course $courseID: server at its limit of concurrent hardcopies");
+		$c->addbadmessage(
+			$c->maketext('The server is busy generating other hardcopies. Please wait a minute and try again.'));
+		return;
+	}
+
+	return ($user_guard, $slot_guard);
 }
 
 sub display_form ($c) {
