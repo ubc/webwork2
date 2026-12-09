@@ -276,6 +276,21 @@ async sub pre_header_initialize ($c) {
 				$c->{file_path}     = $result->{file_path};
 				$c->{temp_file_map} = $result->{temp_file_map};
 			} else {
+				# ubc custom: send a cookie named after the form script's token, which the script can read, so the page
+				# knows its download has started and can re-enable the button (htdocs/js/Hardcopy/hardcopy.js). The
+				# script deletes it once seen; max_age outlasts the script's 310 s wait in case its timers were paused.
+				if (my $name = WeBWorK::Utils::HardcopyLimit::download_cookie_name($c->param('hardcopy_token'))) {
+					$c->cookie(
+						$name => 1,
+						{
+							max_age  => 600,
+							path     => $ce->{webworkURLRoot},
+							samesite => $ce->{CookieSameSite},
+							secure   => $ce->{CookieSecure},
+							httponly => 0
+						}
+					);
+				}
 				# Send the file only (it is deleted from the server after it is sent).
 				$c->reply_with_file($result->{file_type}, $result->{file_path}, $result->{file_name}, 1);
 			}

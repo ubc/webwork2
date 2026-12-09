@@ -1,9 +1,25 @@
 % use WeBWorK::Utils::Sets qw(format_set_name_display);
 % use WeBWorK::HTML::ScrollingRecordList qw/scrollingRecordList/;
 %
-%= form_for current_route, name => 'hardcopy-form', id => 'hardcopy-form', method => 'POST', begin
+% # ubc custom: the data attributes and hardcopy_token are used by htdocs/js/Hardcopy/hardcopy.js, which shows that the
+% # hardcopy is being generated and stops a second submission until the download has started.
+% my %script_data = (
+	% download_cookie      => $WeBWorK::Utils::HardcopyLimit::DOWNLOAD_COOKIE,
+	% download_cookie_path => $ce->{webworkURLRoot},
+	% generating_message   => maketext(
+		% "Generating your hardcopy. This can take a minute or two, and the download will start by itself. "
+			% . "Please don't click the button again."
+	% ),
+	% started_message =>
+		% maketext("Your hardcopy download has started. If you don't see it, check your browser's downloads."),
+	% slow_message =>
+		% maketext("If your hardcopy hasn't downloaded, check your browser's downloads before trying again.")
+% );
+<%= form_for current_route, name => 'hardcopy-form', id => 'hardcopy-form', method => 'POST',
+	data => \%script_data, begin =%>
 	<%= $c->hidden_authen_fields =%>
 	<%= hidden_field in_hc_form => 1 =%>
+	<%= hidden_field hardcopy_token => '' =%>
 	%
 	% if ($multiuser) {
 		<p>

@@ -1,3 +1,9 @@
+% use WeBWorK::Utils qw(getAssetURL);
+%
+% content_for js => begin
+	<%= javascript getAssetURL($ce, 'js/Hardcopy/hardcopy.js'), defer => undef =%>
+% end
+%
 % my $perm_view_errors = $authz->hasPermissions(param('user'), 'download_hardcopy_view_errors');
 %
 % if ($c->has_errors) {
