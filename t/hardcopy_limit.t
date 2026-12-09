@@ -150,4 +150,16 @@ subtest 'a broken limit dies, so the caller can log it and carry on' => sub {
 	ok(!eval { WeBWorK::Utils::HardcopyLimit::acquire_user_marker("$tmp/file/user"); 1 }, 'user dir under a file');
 };
 
+subtest 'download token echoed back to the hardcopy form script' => sub {
+	my $token = \&WeBWorK::Utils::HardcopyLimit::download_token;
+	is($token->('k3x9a0b1c2d3e4f5'), 'k3x9a0b1c2d3e4f5', 'a lower-case alphanumeric token is kept');
+	is($token->(undef),              undef,              'no token');
+	is($token->(''),                 undef,              'empty token');
+	is($token->('abc123'),           undef,              'too short');
+	is($token->('a' x 65),           undef,              'too long');
+	is($token->('abcdefgh;path=/x'), undef,              'cookie syntax refused');
+	is($token->("abcdefgh1234\n"),   undef,              'trailing newline refused');
+	is($token->('ABCDEFGH1234'),     undef,              'upper case refused');
+};
+
 done_testing;

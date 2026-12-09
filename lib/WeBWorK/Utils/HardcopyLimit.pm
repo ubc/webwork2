@@ -123,6 +123,16 @@ sub acquire_user_marker {
 	return;
 }
 
+# The hardcopy form's script (htdocs/js/Hardcopy/hardcopy.js) sends a random token with the request, and the server
+# echoes it back in the DOWNLOAD_COOKIE cookie with the file, so the page can tell that the download has started.
+# Returns the token if it is safe to put in a cookie, otherwise undef.
+our $DOWNLOAD_COOKIE = 'WeBWorK.hardcopy_download';
+
+sub download_token {
+	my $token = shift;
+	return defined $token && $token =~ /\A[a-z0-9]{8,64}\z/ ? $token : undef;
+}
+
 package WeBWorK::Utils::HardcopyLimit::Guard;
 
 # Problem rendering forks, and a forked child holds a copy of the guard. Only the process that took the guard
