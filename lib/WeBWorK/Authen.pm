@@ -184,7 +184,6 @@ sub verify {
 		if (defined $log_error) {
 			$self->write_log_entry("LOGIN FAILED $log_error");
 		}
-		$self->write_log_entry("^^ Killed cookie in verify");    # ubc debug
 		$self->maybe_kill_cookie;
 		$c->stash(authen_error => $self->{error}) if $self->{error} && $self->{error} =~ /\S/;
 	}
