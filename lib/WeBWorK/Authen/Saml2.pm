@@ -12,6 +12,7 @@ use Net::SAML2::Protocol::Assertion;
 
 use WeBWorK::Debug qw(debug);
 use WeBWorK::Authen::LTIAdvanced::Nonce;
+use WeBWorK::Authen::Saml2::ResponseStatus qw(response_status is_success_status);
 
 =head1 NAME
 
@@ -68,14 +69,44 @@ sub do_verify ($self) {
 			return 0;
 		}
 
+		# ubc custom: the Net::SAML2 calls below die on a response they reject, which used to give the user a server
+		# error page. Log why and show the login error instead.
+		my $courseID = $c->stash->{courseID} // '';
+
 		# Verify that the response is signed by the identity provider and decode it.
-		my $decodedXml = Net::SAML2::Binding::POST->new(cacert => $idpCertificateFile->to_string)
-			->handle_response($c->stash->{saml2}{samlResp});
-		my $assertion = Net::SAML2::Protocol::Assertion->new_from_xml(
-			xml      => $decodedXml,
-			key_file => $self->spKeyFile->to_string,
-			cacert   => $idpCertificateFile->to_string
-		);
+		my $decodedXml = eval {
+			Net::SAML2::Binding::POST->new(cacert => $idpCertificateFile->to_string)
+				->handle_response($c->stash->{saml2}{samlResp});
+		};
+		unless ($decodedXml) {
+			$c->log->warn("Saml2 response rejected in course $courseID: " . _first_line($@));
+			$c->stash->{authen_error} = $c->maketext('Invalid user ID or password.');
+			return 0;
+		}
+
+		# ubc custom: when a user does not finish signing in, the identity provider answers with a signed response
+		# whose status is not Success and that has no assertion. Say so instead of failing in new_from_xml.
+		my ($status, $substatus) = response_status($decodedXml);
+		if (defined $status && !is_success_status($status)) {
+			$c->log->warn("Saml2 sign in not completed in course $courseID: identity provider status $status"
+					. (defined $substatus ? ", substatus $substatus" : ''));
+			$c->stash->{authen_error} =
+				$c->maketext('Your sign in with the identity provider was not completed. Please try again.');
+			return 0;
+		}
+
+		my $assertion = eval {
+			Net::SAML2::Protocol::Assertion->new_from_xml(
+				xml      => $decodedXml,
+				key_file => $self->spKeyFile->to_string,
+				cacert   => $idpCertificateFile->to_string
+			);
+		};
+		unless ($assertion) {
+			$c->log->warn("Saml2 assertion rejected in course $courseID: " . _first_line($@));
+			$c->stash->{authen_error} = $c->maketext('Invalid user ID or password.');
+			return 0;
+		}
 
 		# Get the database key containing the authReqId that was generated before redirecting to the identity provider.
 		my $authReqIdKey = $c->db->getKey($assertion->in_response_to);
@@ -329,6 +360,15 @@ sub get_credentials ($self) {
 sub authenticate ($self) {
 	# The identity provider handles authentication, so just return 1.
 	return 1;
+}
+
+# ubc custom: the first line of an error from Net::SAML2 or XML::Sig, for the log. Later lines of an XML parser error
+# can quote the response, which may contain the user's details.
+sub _first_line ($error) {
+	my ($line) = split /\n/, ($error // ''), 2;
+	$line //= '';
+	$line =~ s/[^[:print:]]//g;
+	return length $line ? substr($line, 0, 200) : 'unknown error';
 }
 
 1;
