@@ -28,7 +28,8 @@ sub run_and_watch {
 	my $timer = Mojo::IOLoop->recurring(0.05 => sub { $ticks++ });
 	my $start = time;
 	my ($status, $error);
-	WeBWorK::Utils::HardcopyLatex::run_p($command, $timeout)->then(sub { $status = shift }, sub { $error = shift })
+	WeBWorK::Utils::HardcopyLatex::run_p($command, $timeout)
+		->then(sub { $status = shift }, sub { $error = shift })
 		->wait;
 	Mojo::IOLoop->remove($timer);
 	return ($status, time - $start, $ticks, $error);
