@@ -22,9 +22,14 @@ WORKDIR /opt/base
 # CUSTOM: stock pulls in the webwork repo, but we're not using the stock
 # codebase, so that section is omitted
 
+# CUSTOM: upstream PG fixes made after 2.21, with no 2.20 release. The patch is openwebwork/pg
+# 573cdbe0 and 5ebb9374 on top of PG-2.20+. Drop it once PG_BRANCH includes those commits.
+COPY docker-config/pg-2.20-sandbox.patch /tmp/
+
 RUN echo Cloning branch $PG_BRANCH branch from $PG_GIT_URL \
 	&& echo git clone --single-branch --branch ${PG_BRANCH} --depth 1 $PG_GIT_URL \
 	&& git clone --single-branch --branch ${PG_BRANCH} --depth 1 $PG_GIT_URL \
+	&& git -C pg apply --index /tmp/pg-2.20-sandbox.patch \
 	&& rm -rf  pg/.git
 
 # Optional - include OPL (also need to uncomment further below when an included OPL is desired):
