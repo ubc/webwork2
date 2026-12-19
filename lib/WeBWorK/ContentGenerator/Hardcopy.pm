@@ -15,10 +15,12 @@ use String::ShellQuote;
 use Archive::Zip qw(:ERROR_CODES);
 use XML::LibXML;
 
-use WeBWorK::DB::Utils        qw/user2global/;
-use WeBWorK::Utils            qw(decodeAnswers x);
-use WeBWorK::Utils::DateTime  qw(after);
-use WeBWorK::Utils::Files     qw(readFile);
+use WeBWorK::DB::Utils       qw/user2global/;
+use WeBWorK::Utils           qw(decodeAnswers x);
+use WeBWorK::Utils::DateTime qw(after);
+use WeBWorK::Utils::Files    qw(readFile);
+use WeBWorK::Utils::HardcopyLatex;
+use WeBWorK::Utils::HardcopyLimit;
 use WeBWorK::Utils::JITAR     qw(jitar_id_to_seq);
 use WeBWorK::Utils::Rendering qw(renderPG);
 use WeBWorK::Utils::Sets      qw(is_restricted);
@@ -261,14 +263,35 @@ async sub pre_header_initialize ($c) {
 		}
 
 		unless ($validation_failed) {
+			# ubc custom: refuse the request at once if this user already has a hardcopy being generated, or if
+			# this server is already generating as many as it is allowed to (WeBWorK::Utils::HardcopyLimit).
+			my ($user_guard, $slot_guard) = $c->acquire_hardcopy_limits;
+			return unless $slot_guard;
+
 			$c->{canShowScore} = \%canShowScore;
 			$c->{mergedSets}   = \%mergedSets;
 			my $result = await $c->generate_hardcopy($hardcopy_format, \@userIDs, \@setIDs);
+			$_->release for $slot_guard, $user_guard // ();
 			if ($c->has_errors) {
 				# Store the result data in self hash so that body() can make a link to it.
 				$c->{file_path}     = $result->{file_path};
 				$c->{temp_file_map} = $result->{temp_file_map};
 			} else {
+				# ubc custom: send a cookie named after the form script's token, which the script can read, so the page
+				# knows its download has started and can re-enable the button (htdocs/js/Hardcopy/hardcopy.js). The
+				# script deletes it once seen; max_age outlasts the script's 310 s wait in case its timers were paused.
+				if (my $name = WeBWorK::Utils::HardcopyLimit::download_cookie_name($c->param('hardcopy_token'))) {
+					$c->cookie(
+						$name => 1,
+						{
+							max_age  => 600,
+							path     => $ce->{webworkURLRoot},
+							samesite => $ce->{CookieSameSite},
+							secure   => $ce->{CookieSecure},
+							httponly => 0
+						}
+					);
+				}
 				# Send the file only (it is deleted from the server after it is sent).
 				$c->reply_with_file($result->{file_type}, $result->{file_path}, $result->{file_name}, 1);
 			}
@@ -305,6 +328,43 @@ async sub pre_header_initialize ($c) {
 	}
 
 	return;
+}
+
+# ubc custom: apply the limits in WeBWorK::Utils::HardcopyLimit. Returns the guards to hold while the hardcopy is
+# generated, or an empty list after telling the user why the request was refused. If a limit can't be checked
+# (for example its directory can't be created) it is logged and skipped, so a broken limit never blocks hardcopy.
+sub acquire_hardcopy_limits ($c) {
+	my $courseID = $c->stash('courseID');
+
+	my $user_guard;
+	if (WeBWorK::Utils::HardcopyLimit::one_per_user()) {
+		my $user_dir = join('/', $c->ce->{webworkDirs}{tmp}, $courseID, 'hardcopy', $c->param('user'));
+		if (!eval { $user_guard = WeBWorK::Utils::HardcopyLimit::acquire_user_marker($user_dir); 1 }) {
+			$c->log->error("Hardcopy per-user limit not applied: $@");
+		} elsif (!$user_guard) {
+			$c->log->info("Hardcopy refused in course $courseID: user already has one in progress");
+			$c->addbadmessage(
+				$c->maketext(
+					'You already have a hardcopy being generated. Please wait a minute for it to finish, then try again.'
+				)
+			);
+			return;
+		}
+	}
+
+	my $slot_guard;
+	if (!eval { $slot_guard = WeBWorK::Utils::HardcopyLimit::acquire_slot(); 1 }) {
+		$c->log->error("Hardcopy concurrency limit not applied: $@");
+		return ($user_guard, WeBWorK::Utils::HardcopyLimit::Guard->new);
+	}
+	unless ($slot_guard) {
+		$c->log->info("Hardcopy refused in course $courseID: server at its limit of concurrent hardcopies");
+		$c->addbadmessage(
+			$c->maketext('The server is busy generating other hardcopies. Please wait a minute and try again.'));
+		return;
+	}
+
+	return ($user_guard, $slot_guard);
 }
 
 sub display_form ($c) {
@@ -483,6 +543,9 @@ async sub generate_hardcopy ($c, $format, $userIDsRef, $setIDsRef) {
 	my $courseID = $c->stash('courseID');
 	my $userID   = $c->param('user');
 
+	# ubc custom: the time by which LaTeX must have finished (WeBWorK::Utils::HardcopyLatex).
+	$c->{hardcopy_deadline} = WeBWorK::Utils::HardcopyLatex::deadline();
+
 	# Create the temporary directory.
 	my $temp_dir_parent_path = Mojo::File->new("$ce->{webworkDirs}{tmp}/$courseID/hardcopy/$userID");
 	eval { $temp_dir_parent_path->make_path };
@@ -559,7 +622,7 @@ async sub generate_hardcopy ($c, $format, $userIDsRef, $setIDsRef) {
 	# @temp_files is a list of temporary files of interest used by the subroutine.
 	# (all are relative to $temp_dir_path)
 	my $format_subr = $HC_FORMATS{$format}{subr};
-	my ($final_file_name, @temp_files) = $c->$format_subr($temp_dir_path, $final_file_basename);
+	my ($final_file_name, @temp_files) = await $c->$format_subr($temp_dir_path, $final_file_basename);
 	my $final_file_path = "$temp_dir_path/$final_file_name";
 
 	# Calculate paths for each temp file of interest.  These paths are relative to the $temp_dir_parent_path.
@@ -629,7 +692,7 @@ sub delete_temp_dir ($c, $temp_dir_path) {
 # error (also located in $temp_dir_path).  These are returned whether or not an error actually
 # occurred.
 
-sub generate_hardcopy_tex ($c, $temp_dir_path, $final_file_basename) {
+async sub generate_hardcopy_tex ($c, $temp_dir_path, $final_file_basename) {
 	my $src_name    = "hardcopy.tex";
 	my $bundle_path = Mojo::File->new("$temp_dir_path/$final_file_basename");
 
@@ -746,7 +809,7 @@ sub find_log_first_error ($log) {
 	return $first_error;
 }
 
-sub generate_hardcopy_pdf ($c, $temp_dir_path, $final_file_basename) {
+async sub generate_hardcopy_pdf ($c, $temp_dir_path, $final_file_basename) {
 	# call latex - we don't want to chdir in the mod_perl process, as
 	# that might step on the feet of other things (esp. in Apache 2.0)
 	my $latex_cmd = "cd "
@@ -756,7 +819,20 @@ sub generate_hardcopy_pdf ($c, $temp_dir_path, $final_file_basename) {
 		. shell_quote($c->ce->{pg}{directories}{assetsTex}) . ': '
 		. $c->ce->{externalPrograms}{latex2pdf}
 		. " >latex.stdout 2>latex.stderr hardcopy";
-	if (my $rawexit = system $latex_cmd) {
+
+	# ubc custom: run LaTeX in a subprocess so that this worker keeps answering hypnotoad's heartbeat while it waits,
+	# and stop it at the hardcopy's deadline (WeBWorK::Utils::HardcopyLatex). Nothing is sent to the client meanwhile,
+	# so keep the connection open for as long as LaTeX may run.
+	my $deadline = $c->{hardcopy_deadline} // WeBWorK::Utils::HardcopyLatex::deadline();
+	my $timeout  = WeBWorK::Utils::HardcopyLatex::seconds_left($deadline);
+	$c->inactivity_timeout($timeout + $WeBWorK::Utils::HardcopyLatex::KILL_AFTER_SECONDS + 5);
+	my $rawexit = await WeBWorK::Utils::HardcopyLatex::run_p($latex_cmd, $timeout)->catch(
+		sub ($err, @) {
+			$c->add_error('Failed to run LaTeX: ', $c->tag('pre', $err));
+			return;
+		}
+	);
+	if ($rawexit) {
 		my $exit   = $rawexit >> 8;
 		my $signal = $rawexit & 127;
 		my $core   = $rawexit & 128;
@@ -765,6 +841,10 @@ sub generate_hardcopy_pdf ($c, $temp_dir_path, $final_file_basename) {
 			$c->tag('code', $latex_cmd),
 			qq{" (exit=$exit signal=$signal core=$core).}
 		);
+		$c->add_error('LaTeX was stopped because the hardcopy took longer than '
+				. WeBWorK::Utils::HardcopyLatex::time_limit_seconds()
+				. ' seconds.')
+			if time >= $deadline;
 
 		# read hardcopy.log and report first error
 		my $hardcopy_log = "$temp_dir_path/hardcopy.log";

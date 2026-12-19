@@ -39,6 +39,17 @@ sub startup ($app) {
 	# ubc custom, increase the file upload limit (in bytes), defaults to 1GiB
 	$app->max_request_size($ENV{MAX_REQUEST_SIZE} // 1073741824);
 
+	# ubc custom: WEBWORK_HYPNOTOAD_WORKERS overrides hypnotoad's `workers` without replacing the whole config file.
+	# Each worker serves one request at a time and holds a database connection, so this sets both the requests a
+	# server can run at once and the connections it holds. Hypnotoad reads its settings after startup returns.
+	if (defined(my $workers = $ENV{WEBWORK_HYPNOTOAD_WORKERS})) {
+		if ($workers =~ /^[1-9]\d*$/) {
+			$app->config->{hypnotoad}{workers} = 0 + $workers;
+		} elsif ($workers ne '') {
+			$app->log->warn("WEBWORK_HYPNOTOAD_WORKERS must be a positive whole number, not '$workers'. Ignoring it.");
+		}
+	}
+
 	$app->sessions->serialize(sub { return encode_json($_[0]) });
 
 	# Set constants from the configuration.

@@ -13,6 +13,7 @@ use Encode;
 use Mojo::JSON qw(encode_json);
 
 use WeBWorK::Localize;
+use WeBWorK::Utils::ErrorRecord;    # ubc custom: no credentials, client IP or user IDs in error records
 
 # The Mojolicous::Controller param method does not work quite the same as the previous WeBWorK::Controller method did.
 # So this override method emulates the old behavior.
@@ -168,23 +169,16 @@ associated warnings.
 =cut
 
 sub textMessage ($c, $uuid, $time) {
-	my $uri = $c->req->url->to_abs->to_string;
+	my $uri = WeBWorK::Utils::ErrorRecord::loggable_url($c->req->url->to_abs->to_string);
 
 	my $exception = $c->stash->{exception} // '';
-
-	my %headers = %{ $c->req->headers->to_hash };
-	# Avoid JSON errors for the value of 'sec-ch-ua'.
-	if (defined($headers{'sec-ch-ua'})) {
-		$headers{'sec-ch-ua'} = join('', $headers{'sec-ch-ua'});
-		$headers{'sec-ch-ua'} =~ s/\"//g;
-	}
 
 	my $additional_json = encode_json({
 		'Error record identifier' => $uuid,
 		Time                      => $time,
 		Method                    => $c->req->method,
 		URI                       => $uri,
-		'HTTP Headers'            => {%headers},
+		'HTTP Headers'            => WeBWorK::Utils::ErrorRecord::loggable_headers($c->req->headers->to_hash),
 		Warnings                  => [ defined $c->stash->{warnings} ? split m/\n+/, $c->stash->{warnings} : () ],
 	});
 
@@ -199,19 +193,12 @@ associated warnings.
 =cut
 
 sub jsonMessage ($c, $uuid, $time) {
-	my %headers = %{ $c->req->headers->to_hash };
-	# Avoid JSON errors for the value of 'sec-ch-ua'.
-	if (defined($headers{'sec-ch-ua'})) {
-		$headers{'sec-ch-ua'} = join('', $headers{'sec-ch-ua'});
-		$headers{'sec-ch-ua'} =~ s/\"//g;
-	}
-
 	return encode_json({
 		'Error record identifier' => $uuid,
 		Time                      => $time,
 		Method                    => $c->req->method,
-		URI                       => $c->req->url->to_abs->to_string,
-		'HTTP Headers'            => {%headers},
+		URI                       => WeBWorK::Utils::ErrorRecord::loggable_url($c->req->url->to_abs->to_string),
+		'HTTP Headers'            => WeBWorK::Utils::ErrorRecord::loggable_headers($c->req->headers->to_hash),
 		Warnings                  => [ defined $c->stash->{warnings} ? split m/\n+/, $c->stash->{warnings} : () ],
 		Exception                 => $c->stash->{exception} ? $c->stash->{exception}->to_string : ''
 	});

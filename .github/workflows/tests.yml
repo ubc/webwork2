@@ -27,6 +27,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
       - name: Install test dependencies
-        run: cpanm -n JSON
+        # Mojolicious at the version in the lthub/webwork image, for t/hardcopy_latex.t.
+        run: cpanm -n JSON Mojolicious@9.35
       - name: Run tests
         run: prove -v t
