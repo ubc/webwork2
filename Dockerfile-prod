@@ -8,9 +8,10 @@ FROM alpine/git AS base
 ARG WEBWORK2_GIT_URL
 ARG WEBWORK2_BRANCH
 ARG PG_GIT_URL=https://github.com/openwebwork/pg.git
-# PG releases in lockstep with webwork2; 2.21 needs PG-2.21 (2.21 imports PG modules
-# such as WeBWorK::PG::Critic that do not exist in PG-2.20).
-ARG PG_BRANCH=PG-2.21
+# PG releases in lockstep with webwork2; 2.21 needs PG 2.21 (2.21 imports PG modules
+# such as WeBWorK::PG::Critic that do not exist in PG-2.20). This is PG's main branch on
+# 2026-12-14: PG-2.21 plus its hotfixes, which have no tag yet. Takes a commit, tag or branch.
+ARG PG_BRANCH=587d6b6b73342ae25dcb10cc1abcf3d08850da27
 # CUSTOM: allow customized OPL repo & branch
 ARG OPL_GIT_URL=https://github.com/ubc/webwork-open-problem-library.git
 ARG OPL_BRANCH=ubc
@@ -20,9 +21,10 @@ WORKDIR /opt/base
 # CUSTOM: stock pulls in the webwork repo, but we're not using the stock
 # codebase, so that section is omitted
 
-RUN echo Cloning branch $PG_BRANCH branch from $PG_GIT_URL \
-	&& echo git clone --single-branch --branch ${PG_BRANCH} --depth 1 $PG_GIT_URL \
-	&& git clone --single-branch --branch ${PG_BRANCH} --depth 1 $PG_GIT_URL \
+RUN echo Fetching $PG_BRANCH from $PG_GIT_URL \
+	&& git init -q pg \
+	&& git -C pg fetch -q --depth 1 $PG_GIT_URL ${PG_BRANCH} \
+	&& git -C pg checkout -q FETCH_HEAD \
 	&& rm -rf  pg/.git
 
 # Optional - include OPL (also need to uncomment further below when an included OPL is desired):

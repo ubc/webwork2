@@ -952,29 +952,6 @@ $lti_advantage{course_template} = "modelCourse";
 # R Integration
 ################################################################################
 
-push @{$pg{modules}},
-   [qw( Statistics::R::IO::Rserve )],
-   [qw( Statistics::R::IO::ParserState )],
-   [qw( Statistics::R::REXP::Character )],
-   [qw( Statistics::R::REXP::Double )],
-   [qw( Statistics::R::REXP::Environment )],
-   [qw( Statistics::R::REXP::GlobalEnvironment )],
-   [qw( Statistics::R::REXP::Integer )],
-   [qw( Statistics::R::REXP::Language )],
-   [qw( Statistics::R::REXP::List )],
-   [qw( Statistics::R::REXP::Logical )],
-   [qw( Statistics::R::REXP::Null )],
-   [qw( Statistics::R::REXP::Raw )],
-   [qw( Statistics::R::REXP::Symbol )],
-   [qw( Statistics::R::REXP::Unknown )],
-   [qw( Statistics::R::REXP::Vector )],
-   [qw( Statistics::R::REXP )],
-   [qw( Math::Complex )],
-   [qw( IO::File )],
-   [qw( IO::Handle )],
-   [qw( Moose )],
-   [qw( Class::MOP )];
-
 $pg{specialPGEnvironmentVars}{Rserve} = {host => $ENV{"R_HOST"}};
 
 ###############################################################################
