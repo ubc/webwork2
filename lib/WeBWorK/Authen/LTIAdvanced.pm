@@ -203,13 +203,6 @@ sub get_credentials {
 			[ 'recitation',         'custom_recitation' ],
 		);
 
-		# The last_name and first_name are things that the user might be able to configure in the LMS, and the user
-		# could set one of them to something that includes malicious JavaScript code. So any ampersands, less thans,
-		# greater thans, and quotes are stripped from these values in case something like that has been done. Note that
-		# a single quote is left because that is not uncommon in names and will not cause a problem in any case.
-		# Usually names will not actually be modified by this.
-		$self->{$_} =~ s/([&<>"])//e for 'last_name', 'first_name';
-
 		if (defined($ce->{LTI}{v1p1}{preferred_source_of_student_id})
 			&& defined($c->param($ce->{preferred_source_of_student_id})))
 		{
@@ -692,6 +685,12 @@ sub maybe_update_user {
 		}
 
 		if ($change_made) {
+			# These are not allowed to be modified here, so set them to the values of the original user.
+			$tempUser->displayMode($self->{user}->displayMode);
+			$tempUser->useMathQuill($self->{user}->useMathQuill);
+			$tempUser->useMathView($self->{user}->useMathView);
+			$tempUser->accommodation_time_factor($self->{user}->accommodation_time_factor);
+
 			$tempUser->comment(formatDateTime(time, 0, $ce->{siteDefaults}{timezone}, $ce->{language}));
 			eval { $db->putUser($tempUser) };
 			if ($@) {

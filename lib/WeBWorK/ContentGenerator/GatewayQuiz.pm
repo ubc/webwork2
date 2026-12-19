@@ -1031,7 +1031,7 @@ async sub pre_header_initialize ($c) {
 				$pureProblem->attempted(1);
 				$pureProblem->num_correct($pg_result->{state}{num_of_correct_ans});
 				$pureProblem->num_incorrect($pg_result->{state}{num_of_incorrect_ans});
-				$pureProblem->problem_data(encode_json($pg_result->{PERSISTENCE_HASH} || '{}'));
+				$pureProblem->problem_data(encode_json($pg_result->{PERSISTENCE_HASH} || {}));
 
 				# Add flags which are really a comma separated list of answer types.
 				$pureProblem->flags($answer_types_string);
@@ -1383,86 +1383,82 @@ sub nav ($c, $args) {
 		# Find all versions of this set that have been taken (excluding those taken by the current user).
 		my @userVersions =
 			$db->listSetVersionsWhere({ user_id => { '!=' => $userID }, set_id => { like => "$setID,v\%" } });
+
+		return '' unless @userVersions;
+
 		my %users = map { $_->[0] => 1 } @userVersions;
-		my @allUserRecords =
+		my %allUserRecords =
+			map  { $_->{user_id} => $_ }
 			grep { $users{ $_->{user_id} } }
-			$c->db->getUsersWhere({ -and => { user_id => { not_like => 'set_id:%' } }, user_id => { '!=' => $userID } },
-				[qw/last_name first_name user_id/]);
+			$c->db->getUsersWhere(
+				{ -and => { user_id => { not_like => 'set_id:%' } }, user_id => { '!=' => $userID } });
 
-		if (@allUserRecords) {
-			my $filter = $c->param('studentNavFilter');
+		my $filter = $c->param('studentNavFilter');
 
-			# Format the student names for display, and associate the users with the test versions.
-			my %filters;
-			my @userRecords;
-			for (0 .. $#allUserRecords) {
-				# Add to the sections and recitations if defined.  Also store the first user found in that section or
-				# recitation.  This user will be switched to when the filter is selected.
-				my $section = $allUserRecords[$_]->section;
-				$filters{"section:$section"} = [
-					$c->maketext('Filter by section [_1]', $section), $allUserRecords[$_]->user_id,
-					$userVersions[$_][2]
-					]
-					if $section && !$filters{"section:$section"};
-				my $recitation = $allUserRecords[$_]->recitation;
-				$filters{"recitation:$recitation"} = [
-					$c->maketext('Filter by recitation [_1]', $recitation), $allUserRecords[$_]->user_id,
-					$userVersions[$_][2]
-					]
-					if $recitation && !$filters{"recitation:$recitation"};
+		# Format the student names for display, and associate the users with the test versions.
+		my %filters;
+		my @userRecords;
+		for (@userVersions) {
+			my $user = $db->newUser($allUserRecords{ $_->[0] });
 
-				# Only keep this user if it satisfies the selected filter if a filter was selected.
-				next
-					unless !$filter
-					|| ($filter =~ /^section:(.*)$/    && $allUserRecords[$_]->section eq $1)
-					|| ($filter =~ /^recitation:(.*)$/ && $allUserRecords[$_]->recitation eq $1);
+			# Add to the sections and recitations if defined.  Also store the first user found in that section or
+			# recitation.  This user will be switched to when the filter is selected.
+			my $section = $user->section;
+			$filters{"section:$section"} = [ $c->maketext('Filter by section [_1]', $section), $user->user_id, $_->[2] ]
+				if $section && !$filters{"section:$section"};
+			my $recitation = $user->recitation;
+			$filters{"recitation:$recitation"} =
+				[ $c->maketext('Filter by recitation [_1]', $recitation), $user->user_id, $_->[2] ]
+				if $recitation && !$filters{"recitation:$recitation"};
 
-				my $addRecord = $allUserRecords[$_];
-				push @userRecords, $addRecord;
+			# Only keep this user if it satisfies the selected filter if a filter was selected.
+			next
+				unless !$filter
+				|| ($filter =~ /^section:(.*)$/    && $user->section eq $1)
+				|| ($filter =~ /^recitation:(.*)$/ && $user->recitation eq $1);
 
-				$addRecord->{displayName} =
-					($addRecord->last_name || $addRecord->first_name
-						? $addRecord->last_name . ', ' . $addRecord->first_name
-						: $addRecord->user_id);
-				$addRecord->{setVersion} = $userVersions[$_][2];
-			}
+			push @userRecords, $user;
 
-			# Sort by last name, then first name, then user_id, then set version.
-			@userRecords = sort {
-				lc($a->last_name) cmp lc($b->last_name)
-					|| lc($a->first_name) cmp lc($b->first_name)
-					|| lc($a->user_id) cmp lc($b->user_id)
-					|| lc($a->{setVersion}) <=> lc($b->{setVersion})
-			} @userRecords;
-
-			# Find the previous, current, and next test.
-			my $currentTestIndex = 0;
-			for (0 .. $#userRecords) {
-				if ($userRecords[$_]->user_id eq $effectiveUserID && $userRecords[$_]->{setVersion} == $setVersion) {
-					$currentTestIndex = $_;
-					last;
-				}
-			}
-			my $prevTest = $currentTestIndex > 0             ? $userRecords[ $currentTestIndex - 1 ] : 0;
-			my $nextTest = $currentTestIndex < $#userRecords ? $userRecords[ $currentTestIndex + 1 ] : 0;
-
-			# Mark the current test.
-			$userRecords[$currentTestIndex]{currentTest} = 1;
-
-			# Show the student nav.
-			return $c->include(
-				'ContentGenerator/GatewayQuiz/nav',
-				userID           => $userID,
-				eUserID          => $effectiveUserID,
-				userRecords      => \@userRecords,
-				setVersion       => $setVersion,
-				prevTest         => $prevTest,
-				nextTest         => $nextTest,
-				currentTestIndex => $currentTestIndex,
-				filters          => \%filters,
-				filter           => $filter
-			);
+			$user->{displayName} =
+				($user->last_name || $user->first_name ? $user->last_name . ', ' . $user->first_name : $user->user_id);
+			$user->{setVersion} = $_->[2];
 		}
+
+		# Sort by last name, then first name, then user_id, then set version.
+		@userRecords = sort {
+			lc($a->last_name) cmp lc($b->last_name)
+				|| lc($a->first_name) cmp lc($b->first_name)
+				|| lc($a->user_id) cmp lc($b->user_id)
+				|| $a->{setVersion} <=> $b->{setVersion}
+		} @userRecords;
+
+		# Find the previous, current, and next test.
+		my $currentTestIndex = 0;
+		for (0 .. $#userRecords) {
+			if ($userRecords[$_]->user_id eq $effectiveUserID && $userRecords[$_]->{setVersion} == $setVersion) {
+				$currentTestIndex = $_;
+				last;
+			}
+		}
+		my $prevTest = $currentTestIndex > 0             ? $userRecords[ $currentTestIndex - 1 ] : 0;
+		my $nextTest = $currentTestIndex < $#userRecords ? $userRecords[ $currentTestIndex + 1 ] : 0;
+
+		# Mark the current test.
+		$userRecords[$currentTestIndex]{currentTest} = 1;
+
+		# Show the student nav.
+		return $c->include(
+			'ContentGenerator/GatewayQuiz/nav',
+			userID           => $userID,
+			eUserID          => $effectiveUserID,
+			userRecords      => \@userRecords,
+			setVersion       => $setVersion,
+			prevTest         => $prevTest,
+			nextTest         => $nextTest,
+			currentTestIndex => $currentTestIndex,
+			filters          => \%filters,
+			filter           => $filter
+		);
 	}
 	return '';
 }
@@ -1474,6 +1470,7 @@ sub nav ($c, $args) {
 async sub getProblemHTML ($c, $effectiveUser, $set, $formFields, $mergedProblem) {
 	my $showReturningFeedback =
 		!($c->{submitAnswers} || $c->{previewAnswers} || $c->{checkAnswers})
+		&& !$c->{can}{recordAnswers}
 		&& $c->{will}{showOldAnswers}
 		&& $c->ce->{pg}{options}{automaticAnswerFeedback}
 		&& $c->{can}{showProblemScores}
@@ -1527,7 +1524,7 @@ async sub getProblemHTML ($c, $effectiveUser, $set, $formFields, $mergedProblem)
 
 	# If the user can check answers and either this is not an answer submission or the problem_data form
 	# parameter was previously set, then set or update the problem_data form parameter.
-	$c->param('problem_data_' . $mergedProblem->problem_id => encode_json($pg->{PERSISTENCE_HASH} || '{}'))
+	$c->param('problem_data_' . $mergedProblem->problem_id => encode_json($pg->{PERSISTENCE_HASH} || {}))
 		if $c->{can}{checkAnswers}
 		&& (!$c->{submitAnswers} || defined $c->param('problem_data_' . $mergedProblem->problem_id));
 
