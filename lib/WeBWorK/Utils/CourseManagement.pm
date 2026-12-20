@@ -967,17 +967,25 @@ sub unarchiveCourse {
 
 	##### step 2: crack open the tarball #####
 
-	# ubc custom - we need to allow insecure extract because secure mode doesn't like any of our symlinks to the opl.
-	# For our use case, since we pretty much only extract our own course archives, this shouldn't an issue.
-	$Archive::Tar::INSECURE_EXTRACT_MODE = 1;
 	my $arch = Archive::Tar->new($archivePath);
 	die "The tar file $archivePath is not valid." unless $arch;
 	$arch->setcwd($coursesDir);
+
+	# Secure extract mode refuses symbolic/hard links whose targets leave the
+	# course directory (CVE-2026-42496/-42497), which the standard template links
+	# do. Extract the files under secure mode, then recreate the symbolic links.
+	my @symlinks = grep { $_->is_symlink } $arch->get_files;
+	$arch->remove(map { $_->full_path } grep { $_->is_symlink || $_->is_hardlink } $arch->get_files);
 	$arch->extract();
 
 	if ($arch->error) {
 		_unarchiveCourse_move_back($restoreCourseData);
 		die "Failed to unarchive course directory for course $newCourseID: $arch->error";
+	}
+
+	for my $symlink (@symlinks) {
+		my $link_path = "$coursesDir/" . $symlink->full_path;
+		symlink($symlink->linkname, $link_path) unless -e $link_path;
 	}
 
 	##### step 3: read the course environment for this course #####
