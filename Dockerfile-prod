@@ -8,11 +8,10 @@ FROM alpine/git AS base
 ARG WEBWORK2_GIT_URL
 ARG WEBWORK2_BRANCH
 ARG PG_GIT_URL=https://github.com/openwebwork/pg.git
-# PG releases in lockstep with webwork2; 2.20 needs PG 2.20 (PG 2.18 lacks
-# getSampleProblemCode, the reorganized Plots::* modules, and WeBWorK::PG::Localize,
-# which breaks the PG Problem Editor and plot rendering).  PG-2.20+ is upstream's tag for
-# PG-2.20 plus its final hotfixes.
-ARG PG_BRANCH=PG-2.20+
+# PG releases in lockstep with webwork2; 2.21 needs PG 2.21 (2.21 imports PG modules
+# such as WeBWorK::PG::Critic that do not exist in PG-2.20). This is PG's main branch on
+# 2026-12-14: PG-2.21 plus its hotfixes, which have no tag yet. Takes a commit, tag or branch.
+ARG PG_BRANCH=587d6b6b73342ae25dcb10cc1abcf3d08850da27
 # CUSTOM: allow customized OPL repo & branch
 ARG OPL_GIT_URL=https://github.com/ubc/webwork-open-problem-library.git
 ARG OPL_BRANCH=ubc
@@ -22,14 +21,10 @@ WORKDIR /opt/base
 # CUSTOM: stock pulls in the webwork repo, but we're not using the stock
 # codebase, so that section is omitted
 
-# CUSTOM: upstream PG fixes made after 2.21, with no 2.20 release. The patch is openwebwork/pg
-# 573cdbe0 and 5ebb9374 on top of PG-2.20+. Drop it once PG_BRANCH includes those commits.
-COPY docker-config/pg-2.20-sandbox.patch /tmp/
-
-RUN echo Cloning branch $PG_BRANCH branch from $PG_GIT_URL \
-	&& echo git clone --single-branch --branch ${PG_BRANCH} --depth 1 $PG_GIT_URL \
-	&& git clone --single-branch --branch ${PG_BRANCH} --depth 1 $PG_GIT_URL \
-	&& git -C pg apply --index /tmp/pg-2.20-sandbox.patch \
+RUN echo Fetching $PG_BRANCH from $PG_GIT_URL \
+	&& git init -q pg \
+	&& git -C pg fetch -q --depth 1 $PG_GIT_URL ${PG_BRANCH} \
+	&& git -C pg checkout -q FETCH_HEAD \
 	&& rm -rf  pg/.git
 
 # Optional - include OPL (also need to uncomment further below when an included OPL is desired):
@@ -137,11 +132,15 @@ RUN apt-get update \
 	libclass-tiny-antlers-perl \
 	libclass-tiny-perl \
 	libcpanel-json-xs-perl \
+	libcrypt-dev \
 	libcrypt-jwt-perl \
+	libcrypt-openssl-x509-perl \
 	libcryptx-perl \
 	libdata-dump-perl \
 	libdata-structure-util-perl \
 	libdatetime-perl \
+	libdatetime-format-xsd-perl \
+	libdatetime-hires-perl \
 	libdbd-mysql-perl \
 	libdevel-checklib-perl \
 	libemail-address-xs-perl \
@@ -156,12 +155,14 @@ RUN apt-get update \
 	libfile-copy-recursive-perl \
 	libfile-find-rule-perl-perl \
 	libfile-sharedir-install-perl \
+	libfile-slurper-perl \
 	libfuture-asyncawait-perl \
 	libgd-barcode-perl \
 	libgd-perl \
 	libhtml-scrubber-perl \
 	libhtml-template-perl \
 	libhttp-async-perl \
+	libio-compress-perl \
 	libiterator-perl \
 	libiterator-util-perl \
 	liblocale-maketext-lexicon-perl \
@@ -175,6 +176,10 @@ RUN apt-get update \
 	libmodule-pluggable-perl \
 	libmojolicious-perl \
 	libmojolicious-plugin-renderfile-perl \
+	libmoosex-types-common-perl \
+	libmoosex-types-datetime-perl \
+	libmoosex-types-perl \
+	libmoosex-types-uri-perl \
 	libnet-https-nb-perl \
 	libnet-ip-perl \
 	libnet-ldap-perl \
@@ -184,10 +189,12 @@ RUN apt-get update \
 	libpandoc-wrapper-perl \
 	libpath-class-perl \
 	libpath-tiny-perl \
+	libperl-critic-perl \
 	libphp-serialization-perl \
 	libpod-wsdl-perl \
 	libsoap-lite-perl \
 	libsql-abstract-perl \
+	libssl-dev \
 	libstring-shellquote-perl \
 	libsub-uplevel-perl \
 	libsvg-perl \
@@ -203,9 +210,12 @@ RUN apt-get update \
 	libtext-csv-perl \
 	libthrowable-perl \
 	libtimedate-perl \
+	libtypes-serialiser-perl \
 	libuniversal-can-perl \
 	libuniversal-isa-perl \
+	liburi-encode-perl \
 	libuuid-tiny-perl \
+	libxml-generator-perl \
 	libxml-parser-easytree-perl \
 	libxml-parser-perl \
 	libxml-semanticdiff-perl \
@@ -239,6 +249,8 @@ RUN apt-get update \
 	texlive-science \
 	texlive-xetex \
 	tzdata \
+	util-linux-extra \
+	zlib1g-dev \
 	zip $ADDITIONAL_BASE_IMAGE_PACKAGES \
 	&& curl -fsSL https://deb.nodesource.com/setup_26.x | bash - \
 	&& apt-get install -y --no-install-recommends --no-install-suggests nodejs \
@@ -260,7 +272,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /uvx /bin/
 RUN cpanm install -n \
     Statistics::R::IO \
 	DBD::MariaDB \
-	Perl::Tidy@20240903 \
+	Perl::Tidy@20260204 \
 	Archive::Zip::SimpleZip \
 	Net::SAML2 \
 	&& rm -fr ./cpanm /root/.cpanm /tmp/*

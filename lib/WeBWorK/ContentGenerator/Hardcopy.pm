@@ -74,7 +74,7 @@ our @HC_FORMAT_DISPLAY_ORDER = ('tex', 'pdf');
 #   used by add_error(), has_errors(), get_errors()
 #
 # at_least_one_problem_rendered_without_error
-#   set to a true value by write_problem_tex if it is able to sucessfully render
+#   set to a true value by write_problem_tex if it is able to successfully render
 #   a problem. checked by generate_hardcopy to determine whether to continue
 #   with the generation process.
 #
@@ -120,10 +120,7 @@ async sub pre_header_initialize ($c) {
 	die 'Parameter "user" not defined -- this should never happen' unless defined $userID;
 
 	# Check to see if the user is authorized to view source file paths.
-	$c->{can_show_source_file} =
-		($db->getPermissionLevel($userID)->permission >=
-			$ce->{pg}{specialPGEnvironmentVars}{PRINT_FILE_NAMES_PERMISSION_LEVEL})
-		|| (grep { $_ eq $userID } @{ $ce->{pg}{specialPGEnvironmentVars}{PRINT_FILE_NAMES_FOR} });
+	$c->{can_show_source_file} = $authz->hasPermissions($userID, 'print_path_to_problem');
 
 	if ($generate_hardcopy) {
 		my $validation_failed = 0;
@@ -574,7 +571,7 @@ async sub generate_hardcopy ($c, $format, $userIDsRef, $setIDsRef) {
 		return;
 	}
 	unless (-w $temp_dir_path) {
-		$c->add_error('Temporary directory "', $c->tag('code', $temp_dir_path), '" is not writeable.');
+		$c->add_error('Temporary directory "', $c->tag('code', $temp_dir_path), '" is not writable.');
 		$c->delete_temp_dir($temp_dir_path);
 		return;
 	}
@@ -737,7 +734,7 @@ async sub generate_hardcopy_tex ($c, $temp_dir_path, $final_file_basename) {
 			);
 		}
 	}
-	for (qw{pg.sty PGML.tex CAPA.tex}) {
+	for (qw{pg.sty PGML.tex}) {
 		eval { Mojo::File->new("$ce->{pg}{directories}{assetsTex}/$_")->copy_to($bundle_path) };
 		if ($@) {
 			$c->add_error(

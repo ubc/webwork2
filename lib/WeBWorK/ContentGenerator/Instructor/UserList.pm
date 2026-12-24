@@ -1,5 +1,5 @@
 package WeBWorK::ContentGenerator::Instructor::UserList;
-use Mojo::Base 'WeBWorK::ContentGenerator', -signatures;
+use Mojo::Base 'WeBWorK::ContentGenerator', -signatures, -async_await;
 
 =head1 NAME
 
@@ -55,10 +55,11 @@ use WeBWorK::Utils           qw(cryptPassword x);
 use LTI1p3::Service::NamesAndRoleService;
 use LTI1p3::Importer::CourseUpdater;
 
-use constant HIDE_USERS_THRESHHOLD => 200;
-use constant EDIT_FORMS            => [qw(save_edit cancel_edit)];
-use constant PASSWORD_FORMS        => [qw(save_password cancel_password)];
-use constant VIEW_FORMS            => [qw(filter sort edit password import export add delete lti)];
+use constant HIDE_USERS_THRESHOLD => 200;
+use constant EDIT_FORMS           => [qw(save_edit cancel_edit)];
+use constant PASSWORD_FORMS       => [qw(save_password cancel_password)];
+# ubc custom: lti (LMS sync) form
+use constant VIEW_FORMS => [qw(filter sort edit import export add delete reset_2fa lti lms_roster_sync)];
 
 # Prepare the tab titles for translation by maketext
 use constant FORM_TITLES => {
@@ -75,19 +76,23 @@ use constant FORM_TITLES => {
 	save_password   => x('Save Password'),
 	cancel_password => x('Cancel Password'),
 	lti             => x('LMS Sync'),
+	reset_2fa       => x('Reset Two Factor Authentication'),
+	lms_roster_sync => x('Synchronize LMS Roster')
 };
 
 # permissions needed to perform a given action
 use constant FORM_PERMS => {
-	save_edit     => 'modify_student_data',
-	edit          => 'modify_student_data',
-	save_password => 'change_password',
-	password      => 'change_password',
-	import        => 'modify_student_data',
-	export        => 'modify_classlist_files',
-	add           => 'modify_student_data',
-	delete        => 'modify_student_data',
-	lti           => "modify_student_data",
+	save_edit       => 'modify_student_data',
+	edit            => 'modify_student_data',
+	save_password   => 'change_password',
+	password        => 'change_password',
+	reset_2fa       => 'change_password',
+	import          => 'modify_student_data',
+	export          => 'modify_classlist_files',
+	add             => 'modify_student_data',
+	delete          => 'modify_student_data',
+	lti             => 'modify_student_data',
+	lms_roster_sync => 'modify_student_data'
 };
 
 use constant SORT_SUBS => {
@@ -104,27 +109,50 @@ use constant SORT_SUBS => {
 };
 
 use constant FIELDS => [
-	'user_id', 'first_name', 'last_name', 'email_address', 'student_id', 'status',
-	'section', 'recitation', 'comment',   'permission',    'password'
+	'user_id',    'first_name', 'last_name',                 'email_address',
+	'student_id', 'status',     'accommodation_time_factor', 'section',
+	'recitation', 'comment',    'permission',                'password'
 ];
 
-# Note that only the editable fields need a type (i.e. all but user_id),
-# and only the text fields need a size.
+# Note that only the editable fields need a type (i.e. all but user_id).
+# The fields of type text or number may also include optional attributes for the HTML input.
+# Any field may also contain a perlValidate method that will be called to validate user input. If provided, it should be
+# a subroutine that takes the parameter value as its only argument, and returns a translatable error string if the
+# parameter value is not valid for the field, and 0 otherwise.
 use constant FIELD_PROPERTIES => {
-	user_id       => { name => x('Login Name') },
-	first_name    => { name => x('First Name'),        type => 'text', size => 10 },
-	last_name     => { name => x('Last Name'),         type => 'text', size => 10 },
-	email_address => { name => x('Email Address'),     type => 'text', size => 20 },
-	student_id    => { name => x('Student ID'),        type => 'text', size => 11 },
-	status        => { name => x('Enrollment Status'), type => 'status' },
-	section       => { name => x('Section'),           type => 'text', size => 3 },
-	recitation    => { name => x('Recitation'),        type => 'text', size => 3 },
-	comment       => { name => x('Comment'),           type => 'text', size => 20 },
-	permission    => { name => x('Permission Level'),  type => 'permission' },
-	password      => { name => x('Password'),          type => 'password' },
+	user_id                   => { name => x('Login Name') },
+	first_name                => { name => x('First Name'),        type => 'text', attributes => { size => 10 } },
+	last_name                 => { name => x('Last Name'),         type => 'text', attributes => { size => 10 } },
+	email_address             => { name => x('Email Address'),     type => 'text', attributes => { size => 20 } },
+	student_id                => { name => x('Student ID'),        type => 'text', attributes => { size => 11 } },
+	status                    => { name => x('Enrollment Status'), type => 'status' },
+	accommodation_time_factor => {
+		name       => x('Accommodation Time Factor'),
+		type       => 'number',
+		attributes => {
+			size  => 5,
+			min   => 1,
+			step  => 'any',
+			title => 'Enter a decimal number that is greater than or equal to 1.'
+		},
+		perlValidate => sub {
+			my $value = shift;
+			return $value !~ /^(\d+(\.\d*)?|\.\d+)$/ || $value <= 0
+				? (x(
+					'Accommodation time factor for [_1] unchanged. '
+					. 'A value was given that is not a decimal number or is not greater than or equal to 1.'
+				))[0]
+				: 0;
+		}
+	},
+	section    => { name => x('Section'),                       type => 'text', attributes => { size => 3 } },
+	recitation => { name => x('Recitation'),                    type => 'text', attributes => { size => 3 } },
+	comment    => { name => x('Comment'),                       type => 'text', attributes => { size => 20 } },
+	permission => { name => x('Permission Level'),              type => 'permission' },
+	password   => { name => x('Password (set/delete/enforce)'), type => 'password' },
 };
 
-sub pre_header_initialize ($c) {
+async sub pre_header_initialize ($c) {
 	my $authz = $c->authz;
 	my $ce    = $c->ce;
 	my $db    = $c->db;
@@ -151,10 +179,10 @@ sub pre_header_initialize ($c) {
 	my %permissionLevels =
 		map { $_->user_id => $_->permission } $db->getPermissionLevelsWhere({ user_id => { not_like => 'set_id:%' } });
 
-	my %passwordExists =
-		map { $_->user_id => defined $_->password } $db->getPasswordsWhere({ user_id => { not_like => 'set_id:%' } });
+	my %passwordRecords =
+		map { $_->user_id => $_ } $db->getPasswordsWhere({ user_id => { not_like => 'set_id:%' } });
 
-	# Add permission level and a password exists field to the user record hash.
+	# Add permission level, a password exists field, and a must reset password field to the user record hash.
 	for my $user (@allUsersDB) {
 		unless (defined $permissionLevels{ $user->user_id }) {
 			# Uh oh! No permission level record found!
@@ -171,8 +199,11 @@ sub pre_header_initialize ($c) {
 			$permissionLevels{ $user->user_id } = 0;
 		}
 
-		$user->{permission}     = $permissionLevels{ $user->user_id };
-		$user->{passwordExists} = $passwordExists{ $user->user_id };
+		$user->{permission} = $permissionLevels{ $user->user_id };
+		$user->{passwordExists} =
+			$passwordRecords{ $user->user_id } && $passwordRecords{ $user->user_id }->password ? 1 : 0;
+		$user->{mustResetPassword} =
+			$passwordRecords{ $user->user_id } ? $passwordRecords{ $user->user_id }->must_reset_password : 0;
 	}
 
 	my %allUsers = map { $_->user_id => $_ } @allUsersDB;
@@ -185,7 +216,7 @@ sub pre_header_initialize ($c) {
 
 	if (defined $c->param('visible_users')) {
 		$c->{visibleUserIDs} = { map { $_ => 1 } @{ $c->every_param('visible_users') } };
-	} elsif (@allUsersDB > HIDE_USERS_THRESHHOLD || defined $c->param('no_visible_users')) {
+	} elsif (@allUsersDB > HIDE_USERS_THRESHOLD || defined $c->param('no_visible_users')) {
 		$c->{visibleUserIDs} = {};
 	} else {
 		$c->{visibleUserIDs} = { map { $_ => 1 } @{ $c->{allUserIDs} } };
@@ -217,7 +248,14 @@ sub pre_header_initialize ($c) {
 		if (!FORM_PERMS()->{$actionID} || $authz->hasPermissions($user, FORM_PERMS()->{$actionID})) {
 			# Call the action handler
 			my $actionHandler = "${actionID}_handler";
-			$c->addgoodmessage($c->$actionHandler);
+			my @actionResult  = $c->$actionHandler;
+			@actionResult = await $actionResult[0]
+				if ref $actionResult[0] eq 'Future' || ref $actionResult[0] eq 'Mojo::Promise';
+			if ($actionResult[0]) {
+				$c->addgoodmessage($c->b($actionResult[1]));
+			} else {
+				$c->addbadmessage($c->b($actionResult[1]));
+			}
 		} else {
 			$c->addbadmessage($c->maketext('You are not authorized to perform this action.'));
 		}
@@ -300,7 +338,7 @@ sub filter_handler ($c) {
 		$c->{visibleUserIDs} = { map { $_ => 1 } @matchingUserIDs };
 	}
 
-	return $result;
+	return (1, $result);
 }
 
 sub sort_handler ($c) {
@@ -334,16 +372,19 @@ sub sort_handler ($c) {
 		$c->{ternarySortOrder}   = $c->param('action.sort.ternary.order');
 	}
 
-	return $c->maketext(
-		'Sets sorted by [_1] in [plural,_2,ascending,descending] order, '
-			. 'then by [_3] in [plural,_4,ascending,descending] order,'
-			. 'and then by [_5] in [plural,_6,ascending,descending] order.',
-		$c->maketext(FIELD_PROPERTIES()->{ $c->{primarySortField} }{name}),
-		$c->{primarySortOrder} eq 'ASC' ? 1 : 2,
-		$c->maketext(FIELD_PROPERTIES()->{ $c->{secondarySortField} }{name}),
-		$c->{secondarySortOrder} eq 'ASC' ? 1 : 2,
-		$c->maketext(FIELD_PROPERTIES()->{ $c->{ternarySortField} }{name}),
-		$c->{ternarySortOrder} eq 'ASC' ? 1 : 2
+	return (
+		1,
+		$c->maketext(
+			'Sets sorted by [_1] in [plural,_2,ascending,descending] order, '
+				. 'then by [_3] in [plural,_4,ascending,descending] order,'
+				. 'and then by [_5] in [plural,_6,ascending,descending] order.',
+			$c->maketext(FIELD_PROPERTIES()->{ $c->{primarySortField} }{name}),
+			$c->{primarySortOrder} eq 'ASC' ? 1 : 2,
+			$c->maketext(FIELD_PROPERTIES()->{ $c->{secondarySortField} }{name}),
+			$c->{secondarySortOrder} eq 'ASC' ? 1 : 2,
+			$c->maketext(FIELD_PROPERTIES()->{ $c->{ternarySortField} }{name}),
+			$c->{ternarySortOrder} eq 'ASC' ? 1 : 2
+		)
 	);
 }
 
@@ -354,7 +395,7 @@ sub edit_handler ($c) {
 	$c->{visibleUserIDs} = { map { $_ => 1 } @usersToEdit };
 	$c->{editMode}       = 1;
 
-	return $scope eq 'all' ? $c->maketext('Editing all users.') : $c->maketext('Editing selected users.');
+	return (1, $scope eq 'all' ? $c->maketext('Editing all users.') : $c->maketext('Editing selected users.'));
 }
 
 sub delete_handler ($c) {
@@ -363,7 +404,7 @@ sub delete_handler ($c) {
 	my $confirm = $c->param('action.delete.confirm');
 	my $num     = 0;
 
-	return $c->maketext('Deleted [_1] users.', $num) unless ($confirm eq 'yes');
+	return (1, $c->maketext('Deleted [_1] [plural,_1,user].', $num)) unless $confirm eq 'yes';
 
 	# grep on userIsEditable would still enforce permissions, but no UI feedback
 	my @userIDsToDelete = keys %{ $c->{selectedUserIDs} };
@@ -387,13 +428,13 @@ sub delete_handler ($c) {
 		$num++;
 	}
 
-	unshift @resultText, $c->maketext('Deleted [_1] users.', $num);
-	return join(' ', @resultText);
+	unshift @resultText, $c->maketext('Deleted [_1] [plural,_1,user].', $num);
+	return (1, join(' ', @resultText));
 }
 
 sub add_handler ($c) {
 	# This action is redirected to the AddUsers.pm module using ../instructor/add_user/...
-	return '';
+	return (1, '');
 }
 
 sub import_handler ($c) {
@@ -402,7 +443,7 @@ sub import_handler ($c) {
 
 	unless (defined($fileName) and $fileName =~ /\.lst$/) {
 		$c->addbadmessage($c->maketext('No class list file provided.'));
-		return $c->maketext('No users added.');
+		return (0, $c->maketext('No users added.'));
 	}
 	my $replaceExisting;
 	my @replaceList;
@@ -437,8 +478,17 @@ sub import_handler ($c) {
 	my $numAdded    = @$added;
 	my $numSkipped  = @$skipped;
 
-	return $c->maketext('[_1] users replaced, [_2] users added, [_3] users skipped. Skipped users: ([_4])',
-		$numReplaced, $numAdded, $numSkipped, join(', ', @$skipped));
+	return (
+		1,
+		$c->maketext(
+			'[_1] [plural,_1,user] replaced, [_2] [plural,_2,user] added, [_3] [plural,_3,user] skipped. '
+				. 'Skipped [plural,_3,user]: ([_4])',
+			$numReplaced,
+			$numAdded,
+			$numSkipped,
+			join(', ', @$skipped)
+		)
+	);
 }
 
 sub export_handler ($c) {
@@ -464,7 +514,7 @@ sub export_handler ($c) {
 	my @userIDsToExport = $scope eq 'all' ? @{ $c->{allUserIDs} } : keys %{ $c->{selectedUserIDs} };
 	$c->exportUsersToCSV($fileName, @userIDsToExport);
 
-	return $c->maketext('[_1] users exported to file [_2]', scalar @userIDsToExport, "$dir/$fileName");
+	return (1, $c->maketext('[_1] [plural,_1,user] exported to file [_2]', scalar @userIDsToExport, "$dir/$fileName"));
 }
 
 sub reset_2fa_handler ($c) {
@@ -474,7 +524,8 @@ sub reset_2fa_handler ($c) {
 	my $confirm = $c->param('action.reset_2fa.confirm');
 	my $num     = 0;
 
-	return $c->maketext('Reset two factor authentication for [_1] users.', $num) unless $confirm eq 'yes';
+	return (1, $c->maketext('Reset two factor authentication for [_1] [plural,_1,user].', $num))
+		unless $confirm eq 'yes';
 
 	# grep on userIsEditable would still enforce permissions, but no UI feedback
 	my @userIDsForReset = keys %{ $c->{selectedUserIDs} };
@@ -490,14 +541,30 @@ sub reset_2fa_handler ($c) {
 			push @resultText, $c->maketext('You are not allowed to reset two factor authenticatio for [_1].', $userID);
 			next;
 		}
-		my $password = $db->getPassword($userID);
-		$password->otp_secret('');
-		$db->putPassword($password);
-		$num++;
+		if (my $password = $db->getPassword($userID)) {
+			$password->otp_secret('');
+			$db->putPassword($password);
+		}
+		++$num;
 	}
 
 	unshift @resultText, $c->maketext('Reset two factor authentication for [quant,_1,user].', $num);
-	return join(' ', @resultText);
+	return (1, join(' ', @resultText));
+}
+
+async sub lms_roster_sync_handler ($c) {
+	my $ce = $c->ce;
+
+	return (0, $c->maketext('This course is not configured to import users from the LMS via LTI.'))
+		if !$ce->{LTIVersion}
+		|| $ce->{LTIVersion} ne 'v1p3'
+		|| !$ce->{LTI}{v1p3}{preferred_source_of_username};
+
+	my $namesRolesServiceURL = $c->db->getSettingValue('LTINamesRolesServiceURL');
+	return (0, $c->maketext('The LTI names/roles service URL is not available.')) unless $namesRolesServiceURL;
+
+	$c->minion->enqueue(lms_roster_sync => [], { notes => { courseID => $ce->{courseName} } });
+	return (1, $c->maketext('Roster synchronization queued.'));
 }
 
 sub cancel_edit_handler ($c) {
@@ -508,7 +575,7 @@ sub cancel_edit_handler ($c) {
 	}
 	$c->{editMode} = 0;
 
-	return $c->maketext('Changes abandoned.');
+	return (1, $c->maketext('Changes abandoned.'));
 }
 
 sub save_edit_handler ($c) {
@@ -526,7 +593,14 @@ sub save_edit_handler ($c) {
 
 		for my $field ($User->NONKEYFIELDS()) {
 			my $newValue = $c->param("user.$userID.$field");
-			$User->$field($newValue) if defined $newValue;
+			next unless defined $newValue;
+			if (ref(FIELD_PROPERTIES()->{$field}{perlValidate}) eq 'CODE'
+				&& (my $error = FIELD_PROPERTIES()->{$field}{perlValidate}->($newValue)))
+			{
+				$c->addbadmessage($c->maketext($error, $userID));
+				next;
+			}
+			$User->$field($newValue);
 		}
 		$db->putUser($User);
 
@@ -541,20 +615,30 @@ sub save_edit_handler ($c) {
 			# Thus if the password is set again later, the user will need to setup two factor authentication again.
 			$db->deletePassword($User->user_id) if $db->existsPassword($User->user_id);
 		} else {
-			my $newPassword = $c->param("user.${userID}.password");
+			my $newPassword       = $c->param("user.${userID}.password");
+			my $mustResetPassword = $c->param("user.${userID}.password_must_reset") ? 1 : 0;
 			if ($newPassword && $newPassword =~ /\S/) {
-				my $Password      = eval { $db->getPassword($User->user_id) };
-				my $cryptPassword = cryptPassword($newPassword);
+				my $Password = eval { $db->getPassword($User->user_id) };
 				if ($Password) {
 					# Note that in this case the otp_secret will be preserved. So the user will still be able to use the
 					# configured two factor authentication with the new password.
 					$Password->password(cryptPassword($newPassword));
+					$Password->must_reset_password($mustResetPassword);
 					eval { $db->putPassword($Password) };
 				} else {
 					$Password = $db->newPassword();
 					$Password->user_id($userID);
 					$Password->password(cryptPassword($newPassword));
+					$Password->must_reset_password($mustResetPassword);
 					eval { $db->addPassword($Password) };
+				}
+			} else {
+				# No new password was typed, but the "prompt to reset password" checkbox may have changed for an
+				# existing password.
+				my $Password = eval { $db->getPassword($User->user_id) };
+				if ($Password && ($Password->must_reset_password ? 1 : 0) != $mustResetPassword) {
+					$Password->must_reset_password($mustResetPassword);
+					eval { $db->putPassword($Password) };
 				}
 			}
 		}
@@ -570,7 +654,7 @@ sub save_edit_handler ($c) {
 
 	$c->{editMode} = 0;
 
-	return $c->maketext('Changes saved.');
+	return (1, $c->maketext('Changes saved.'));
 }
 
 sub cancel_password_handler ($c) {
@@ -621,25 +705,26 @@ sub save_password_handler ($c) {
 	return $c->maketext('New passwords saved');
 }
 
-sub lti_handler ($c) {
+async sub lti_handler ($c) {
 	my $ce = $c->ce;
 	my $db = $c->db;
 
 	my $names_and_roles_service = LTI1p3::Service::NamesAndRoleService->new($ce, $db);
 	my $membership              = $names_and_roles_service->getAllNamesAndRole();
 	unless ($membership) {
-		return $c->maketext("There was an issue fetching the class roster. [_1]", $names_and_roles_service->{error});
+		return (0,
+			$c->maketext("There was an issue fetching the class roster. [_1]", $names_and_roles_service->{error}));
 	}
 	my $updater = LTI1p3::Importer::CourseUpdater->new($ce, $db, $membership);
 	my $ret     = $updater->updateCourse();
 	if ($ret) {
-		return $c->maketext("Update class roster failed: [_1]", $ret);
+		return (0, $c->maketext("Update class roster failed: [_1]", $ret));
 	}
 
 	# reload the users list since we might have added/removed users
 	$c->param(action => 'filter');
-	$c->pre_header_initialize();
-	return $c->maketext("Successfully updated class roster.");
+	await $c->pre_header_initialize();
+	return (1, $c->maketext("Successfully updated class roster."));
 }
 
 # Sort methods
@@ -743,7 +828,10 @@ sub importUsersFromCSV ($c, $fileName, $replaceExisting, $fallbackPasswordSource
 		$record{status} = $default_status_abbrev
 			unless defined $record{status} && $record{status} ne '';
 
-		# Determine what to use for the password (if anything).
+		# Determine what to use for the password (if anything). If the crypted password field was not itself set
+		# directly in the classlist file, then the user must be prompted to reset their password once one is
+		# determined below (whether from an unencrypted password column or a fallback source column).
+		my $mustResetPassword = $record{password} ? 0 : 1;
 		if (!$record{password}) {
 			if (defined $record{unencrypted_password} && $record{unencrypted_password} =~ /\S/) {
 				$record{password} = cryptPassword($record{unencrypted_password});
@@ -761,7 +849,13 @@ sub importUsersFromCSV ($c, $fileName, $replaceExisting, $fallbackPasswordSource
 
 		my $User            = $db->newUser(%record);
 		my $PermissionLevel = $db->newPermissionLevel(user_id => $user_id, permission => $record{permission});
-		my $Password = $record{password} ? $db->newPassword(user_id => $user_id, password => $record{password}) : undef;
+		my $Password        = $record{password}
+			? $db->newPassword(
+				user_id             => $user_id,
+				password            => $record{password},
+				must_reset_password => $mustResetPassword
+			)
+			: undef;
 
 		# DBFIXME use REPLACE
 		if (exists $allUserIDs{$user_id}) {

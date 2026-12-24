@@ -7,7 +7,7 @@ WeBWorK::ContentGenerator::Instructor::FileManager.pm -- simple directory manage
 
 =cut
 
-use Mojo::File;
+use Mojo::File qw(tempdir);
 use File::Path;
 use File::Copy;
 use File::Spec;
@@ -46,19 +46,28 @@ sub pre_header_initialize ($c) {
 		my $ce       = $c->ce;
 		my $courseID = $c->stash('courseID');
 
-		my $message = eval {
-			WeBWorK::Utils::CourseManagement::archiveCourse(
-				courseID     => $courseID,
-				archive_path => "$ce->{webworkDirs}{courses}/$courseID/templates/$courseID.tar.gz",
-				ce           => $ce
-			);
-		};
+		# Note that it is important that the tempDir is a property on the controller so that it stays in scope as long
+		# as the controller does, i.e., until the request is rendered.  Otherwise the temporary directory will be
+		# automatically removed before the archive file is rendered, and an empty file will be offered for download.
+		$c->{tempDir} = eval { tempdir('archive.XXXX', DIR => "$ce->{webworkDirs}{courses}/$courseID") };
 		if ($@) {
-			$c->addbadmessage($c->maketext('Failed to generate course archive: [_1]', $@));
+			$c->addbadmessage($c->maketext('Unable to created temporary directory for course archive: [_1]', $@));
 		} else {
-			$c->addgoodmessage($c->maketext('Archived course as [_1].tar.gz.', $courseID));
+			my $archiveFile = $c->{tempDir}->child("$courseID.tar.gz");
+			eval {
+				WeBWorK::Utils::CourseManagement::archiveCourse(
+					courseID     => $courseID,
+					archive_path => $archiveFile,
+					ce           => $ce
+				);
+			};
+			if ($@) {
+				$c->addbadmessage($c->maketext('Failed to generate course archive: [_1]', $@));
+			} else {
+				$c->reply_with_file('application/gzip', $archiveFile, $archiveFile->basename, 0);
+				return;
+			}
 		}
-		$c->addbadmessage($message) if ($message);
 	}
 
 	$c->{pwd}        = $c->checkPWD($c->param('pwd') || HOME);
@@ -333,7 +342,8 @@ sub Delete ($c) {
 
 	my $dir = "$c->{courseRoot}/$c->{pwd}";
 
-	my @course_dirs = values %{ $c->ce->{courseDirs} };
+	my @course_dirs  = values %{ $c->ce->{courseDirs} };
+	my @course_links = map { $_->[1] } values %{ $c->ce->{courseLinks} };
 
 	# If only one file is selected and it is one of the uneditable course files,
 	# then don't show the deletion confirmation page. Just warn about it now.
@@ -344,10 +354,11 @@ sub Delete ($c) {
 			$c->addbadmessage($c->maketext('The file "[_1]" is protected and cannot be deleted.', $files[0]));
 			return $c->Refresh();
 		}
-		if (grep { $realpath eq $_ } @course_dirs) {
+		if (grep { $realpath eq Mojo::File->new($_)->realpath } @course_dirs, @course_links) {
+			my $fileType = -l "$dir/$files[0]" ? $c->maketext('symbolic link') : $c->maketext('directory');
 			$c->addbadmessage($c->maketext(
-				'The directory "[_1]" is a required course directory and cannot be deleted.',
-				$files[0]
+				'The [_1] "[_2]" is a required course [_1] and cannot be deleted.',
+				$fileType, $files[0]
 			));
 			return $c->Refresh();
 		}
@@ -363,9 +374,11 @@ sub Delete ($c) {
 				$c->addbadmessage($c->maketext('The file "[_1]" is protected and cannot be deleted.', $file));
 				next;
 			}
-			if (grep { $realpath eq $_ } @course_dirs) {
+			if (grep { $realpath eq Mojo::File->new($_)->realpath } @course_dirs, @course_links) {
+				my $fileType = -l "$dir/$file" ? $c->maketext('symbolic link') : $c->maketext('directory');
 				$c->addbadmessage($c->maketext(
-					'The directory "[_1]" is a required course directory and cannot be deleted.', $file
+					'The [_1] "[_2]" is a required course [_1] and cannot be deleted.',
+					$fileType, $file
 				));
 				next;
 			}
@@ -647,7 +660,7 @@ sub unpack_archive ($c, $archive) {
 									$c->maketext('[quant,_1,more file,more files] not shown', @outside_files - 30))
 								: ()
 							)
-					)->join('')
+						)->join('')
 					)
 				)
 		);
@@ -704,7 +717,7 @@ sub unpack_archive ($c, $archive) {
 									$c->maketext('[quant,_1,more file,more files] not shown', @existing_files - 30))
 								: ()
 							)
-					)->join('')
+						)->join('')
 					)
 				)
 		);
@@ -1024,7 +1037,7 @@ sub checkPWD ($c, $pwd, $renameError = 0) {
 
 	# check for bad symbolic links
 	my @dirs = split('/', $pwd);
-	pop(@dirs) if $renameError;               # don't check file iteself in this case
+	pop(@dirs) if $renameError;               # don't check file itself in this case
 	my @path = ($c->{ce}{courseDirs}{root});
 	for my $dir (@dirs) {
 		push @path, $dir;
